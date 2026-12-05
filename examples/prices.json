@@ -1,0 +1,30 @@
+[
+  {
+    "model_id": "acme-large",
+    "vendor": "acme",
+    "label": "Acme Large",
+    "input_cost_per_m_usd": 3,
+    "output_cost_per_m_usd": 15,
+    "cache_read_cost_per_m_usd": 0.3,
+    "cache_write_cost_per_m_usd": 3.75,
+    "effective_at": "2026-01-01"
+  },
+  {
+    "model_id": "acme-small",
+    "vendor": "acme",
+    "label": "Acme Small",
+    "input_cost_per_m_usd": 0.25,
+    "output_cost_per_m_usd": 1.25,
+    "effective_at": "2026-01-01"
+  },
+  {
+    "model_id": "acme-small",
+    "vendor": "acme",
+    "label": "Acme Small (before the price cut)",
+    "input_cost_per_m_usd": 0.5,
+    "output_cost_per_m_usd": 2,
+    "effective_at": "2025-06-01",
+    "superseded_at": "2026-01-01",
+    "notes": "Kept so a charge dated before the cut is priced at what it was then."
+  }
+]

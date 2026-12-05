@@ -1,0 +1,668 @@
+openapi: 3.1.0
+info:
+  title: Pricing, Usage and Billing API
+  version: 0.1.0
+  description: |
+    Credits for any app: accounts on plans, a ledger that records every credit granted and spent, a meter that prices a
+    call in credits, and limits on how fast an account may call.
+
+    Every request after the health checks carries a product API key as `Authorization: Bearer <key>`. A key opens one
+    product, and a product's accounts are invisible to every other product. The routes under `/v1/admin` take the admin key.
+
+    Every charge and every grant carries an `idempotency_key`. Send the same key again and the first result is
+    returned and nothing is applied twice, so a request whose answer was lost can simply be sent again. The same key with a
+    different amount is refused with `409 idempotency_conflict`.
+
+    Errors are always `{ "error": { "code": "...", "message": "...", "details": ... } }`.
+servers:
+  - url: http://localhost:8080
+tags:
+  - name: Accounts
+  - name: Spending
+  - name: Pricing
+  - name: Usage
+  - name: Limits
+  - name: Admin
+  - name: Health
+security:
+  - ProductKey: []
+
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      summary: The process is up
+      security: []
+      responses:
+        "200": { description: Up, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+  /readyz:
+    get:
+      tags: [Health]
+      summary: The process is up and its database answers
+      security: []
+      responses:
+        "200": { description: Ready, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "503": { description: The database does not answer }
+
+  /v1/whoami:
+    get:
+      tags: [Health]
+      summary: The product the key opens
+      description: A cheap way to check that the URL and the key are right.
+      responses:
+        "200":
+          description: The product
+          content: { application/json: { schema: { type: object, required: [product], properties: { product: { type: string } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/plans:
+    get:
+      tags: [Pricing]
+      summary: The plans accounts can be on
+      description: In ladder order, cheapest first. `fallback` is the plan an account on an unknown plan is treated as.
+      responses:
+        "200":
+          description: The catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plans, fallback]
+                properties:
+                  plans: { type: array, items: { $ref: "#/components/schemas/Plan" } }
+                  fallback: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/prices:
+    get:
+      tags: [Pricing]
+      summary: The price book and the margin the service prices with
+      description: A client that reads this prices a call exactly as the service would, without asking it each time.
+      responses:
+        "200":
+          description: The book
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [prices, fallback, meter]
+                properties:
+                  prices: { type: array, items: { $ref: "#/components/schemas/ModelPrice" } }
+                  fallback: { $ref: "#/components/schemas/ModelPrice" }
+                  meter:
+                    type: object
+                    required: [usd_per_credit, margin_multiplier]
+                    properties:
+                      usd_per_credit: { type: number, examples: [0.0001] }
+                      margin_multiplier: { type: number, examples: [1.15] }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/price:
+    post:
+      tags: [Pricing]
+      summary: What a call costs, in credits
+      description: |
+        Prices a call without charging it. A model that is not in the price book is priced at the fallback rate, and
+        `price_source` says `fallback`.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/PriceRequest" } } }
+      responses:
+        "200": { description: The price, content: { application/json: { schema: { $ref: "#/components/schemas/Priced" } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/accounts:
+    post:
+      tags: [Accounts]
+      summary: Open an account, if there is none
+      description: |
+        Safe to call every time an account is seen. An account that exists is left exactly as it is, plan included: to change
+        its plan, use `PUT /v1/accounts/{account_id}/plan`. A new account starts its first cycle now, with the plan's credits.
+        A plan the catalog does not know is treated as the fallback plan.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account_id, plan]
+              properties:
+                account_id: { type: string, minLength: 1, maxLength: 200, description: Your own id for the account }
+                plan: { type: string, examples: [free] }
+      responses:
+        "200": { description: The account exists, content: { application/json: { schema: { type: object, required: [account_id], properties: { account_id: { type: string } } } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/accounts/{account_id}/state:
+    get:
+      tags: [Accounts]
+      summary: What the account has, what it used, and how close it is to running out
+      parameters: [{ $ref: "#/components/parameters/AccountId" }]
+      responses:
+        "200": { description: The wallet, content: { application/json: { schema: { $ref: "#/components/schemas/WalletState" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/AccountNotFound" }
+
+  /v1/accounts/{account_id}/period:
+    get:
+      tags: [Accounts]
+      summary: When the account's current cycle began
+      parameters: [{ $ref: "#/components/parameters/AccountId" }]
+      responses:
+        "200":
+          description: The start of the cycle
+          content: { application/json: { schema: { type: object, required: [period_start], properties: { period_start: { type: string, format: date-time } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/AccountNotFound" }
+
+  /v1/accounts/{account_id}/parity:
+    get:
+      tags: [Accounts]
+      summary: Check the account's books against themselves
+      description: '`drift` is true when what the grants hold and what their entries add up to disagree. It should never be.'
+      parameters: [{ $ref: "#/components/parameters/AccountId" }]
+      responses:
+        "200": { description: The check, content: { application/json: { schema: { $ref: "#/components/schemas/Parity" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/AccountNotFound" }
+
+  /v1/accounts/{account_id}/plan:
+    put:
+      tags: [Accounts]
+      summary: Change the account's plan
+      description: |
+        With `new_cycle` a cycle starts now, as a purchase does: the unused credits of the old plan end, any debt is forgiven,
+        credits that were bought carry over, and the new plan's credits are granted. Without it only the plan changes, and
+        the next cycle grants the new plan's credits.
+      parameters: [{ $ref: "#/components/parameters/AccountId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan]
+              properties:
+                plan: { type: string }
+                new_cycle: { type: boolean }
+                idempotency_key: { type: string, minLength: 1, maxLength: 200, description: Names the purchase or the admin action, so a repeat changes nothing }
+      responses:
+        "200": { description: Applied, content: { application/json: { schema: { type: object, required: [applied], properties: { applied: { const: true } } } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: The account, or the plan, is not known (`account_not_found` or `unknown_plan`)
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/accounts/{account_id}/authorize:
+    post:
+      tags: [Spending]
+      summary: May the account spend about this much now?
+      description: |
+        Ask before work that costs credits. A refusal is an answer and not an error: the status is 200 and `allowed` is
+        false, with a `message` that is fit to show. An account on a plan with no credit limit is never refused.
+      parameters: [{ $ref: "#/components/parameters/AccountId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [estimate_credits]
+              properties:
+                estimate_credits: { type: [number, "null"], description: "Credits the work is expected to cost, rounded up. `null` means not a number, which asks for nothing." }
+      responses:
+        "200": { description: The answer, content: { application/json: { schema: { $ref: "#/components/schemas/Authorized" } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/AccountNotFound" }
+
+  /v1/accounts/{account_id}/usage:
+    post:
+      tags: [Spending]
+      summary: Charge the account for work that was done
+      description: |
+        Send either `credits` (you priced it) or `metered` (the tokens, and the service prices it from its price book).
+        A charge can overdraw the account, because the work has already happened: the account is then refused until it has
+        credits again. Send the same `idempotency_key` to try again after a failure.
+
+        `kind` is `run` for a call of the product's main kind, and `usage` for anything else, named by `meter_sku`.
+      parameters: [{ $ref: "#/components/parameters/AccountId" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UsageRequest" } } }
+      responses:
+        "200":
+          description: Charged, or already charged under this key. `credits` and `priced` come back for `metered`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { const: true }
+                  credits: { type: integer }
+                  priced: { $ref: "#/components/schemas/Priced" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/AccountNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    get:
+      tags: [Usage]
+      summary: The account's usage events, newest first
+      description: One event for each charge that came with a description of what it was and how it was priced.
+      parameters:
+        - { $ref: "#/components/parameters/AccountId" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 50 } }
+        - { name: before, in: query, description: Only events before this moment, schema: { type: string, format: date-time } }
+      responses:
+        "200":
+          description: The events
+          content: { application/json: { schema: { type: object, required: [events], properties: { events: { type: array, items: { $ref: "#/components/schemas/UsageEvent" } } } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/AccountNotFound" }
+
+  /v1/accounts/{account_id}/grants:
+    post:
+      tags: [Spending]
+      summary: Add credits to the account, or take some back
+      description: |
+        For a top-up, a promotion or a refund. Credits added while the account is in debt clear the debt first. A negative
+        `credits` takes credits back, from what was bought before the plan's own. Rejects if it cannot be recorded, so a
+        payment is retried and not lost.
+      parameters: [{ $ref: "#/components/parameters/AccountId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [credits, reason, idempotency_key]
+              properties:
+                credits: { type: integer }
+                reason: { enum: [topup, refund, promo] }
+                idempotency_key: { type: string, minLength: 1, maxLength: 200, description: Names the payment or the admin action }
+                ref: { type: object, additionalProperties: true, description: Anything worth keeping with it, such as a payment id }
+      responses:
+        "200": { description: Recorded, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/AccountNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
+  /v1/accounts/{account_id}/rate:
+    post:
+      tags: [Limits]
+      summary: May the account make another call now?
+      description: |
+        Checks the plan's limit for a dimension (such as `runs_per_minute`). A dimension whose name starts with `concurrent_`
+        counts calls in flight: a call that is allowed comes with a `lease_id`, which must be given back with
+        `DELETE /v1/leases/{lease_id}` when the call ends. A lease that is never given back is freed on its own after
+        `ttl_seconds` (default 30 minutes). Every other dimension counts calls in a rolling minute and needs nothing given back.
+        A dimension the plan does not mention is not limited. Limits are counted in the memory of the server that answers.
+      parameters: [{ $ref: "#/components/parameters/AccountId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dimension]
+              properties:
+                dimension: { type: string, examples: [runs_per_minute, concurrent_runs] }
+                weight: { type: number, exclusiveMinimum: 0, default: 1, description: How much of the limit this call uses, such as its tokens }
+                ttl_seconds: { type: integer, minimum: 1, maximum: 86400 }
+      responses:
+        "200": { description: The answer, content: { application/json: { schema: { $ref: "#/components/schemas/Rate" } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/AccountNotFound" }
+
+  /v1/leases/{lease_id}:
+    delete:
+      tags: [Limits]
+      summary: Give back the slot of a call that ended
+      description: Giving back a lease that is already back, never existed or is another product's is not an error. The answer is the same.
+      parameters: [{ name: lease_id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "204": { description: Given back }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/usage/report:
+    get:
+      tags: [Usage]
+      summary: Usage added up over a window
+      description: |
+        What was metered, what it cost the vendor, what it was priced at and what that left, in whole micro-dollars (a
+        millionth of a dollar), added up by a meter, model, rate card, price source, account, day or any dimension you
+        sent. `coverage` says how much of what was charged has an event, so you know how far to trust a total.
+      parameters:
+        - { name: since, in: query, schema: { type: string, format: date-time } }
+        - { name: until, in: query, schema: { type: string, format: date-time } }
+        - { name: account, in: query, description: One account, by your id for it, schema: { type: string } }
+        - { name: meter, in: query, schema: { type: string } }
+        - { name: model, in: query, schema: { type: string } }
+        - { name: price_source, in: query, schema: { type: string } }
+        - { name: rate_card, in: query, schema: { type: string } }
+        - { name: group_by, in: query, description: "One of meter, model, price_source, rate_card, account, day or `dimension:<name>`", schema: { type: string } }
+        - { name: quantities, in: query, description: Names to add up, separated by commas. Default the four token counts., schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
+      responses:
+        "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/UsageReport" } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
+  /v1/admin/import:
+    post:
+      tags: [Admin]
+      summary: Bring over an account that already has a balance
+      description: |
+        For an app that kept one number of credits before. The account is opened on its plan in the cycle it is in, and the
+        balance is laid out as what is left of the plan's grant, what was bought, and any debt. Asking again changes nothing.
+      security: [{ AdminKey: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/OpeningStatement" } } }
+      responses:
+        "200":
+          description: Imported, or already there
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [imported, account_id]
+                properties:
+                  imported: { type: boolean }
+                  account_id: { type: string, description: The ledger's own id }
+                  reason: { enum: [already_imported, exists] }
+                  books: { type: object, additionalProperties: true, description: How the balance was laid out, when it was imported now }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+
+  /v1/admin/jobs/renew:
+    post:
+      tags: [Admin]
+      summary: Begin the next cycle of every account that has reached one
+      description: The server does this on a timer. Safe to run at any time, and from several servers at once.
+      security: [{ AdminKey: [] }]
+      responses:
+        "200":
+          description: What was done, for each product
+          content: { application/json: { schema: { type: object, additionalProperties: { $ref: "#/components/schemas/RenewalSummary" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/admin/jobs/reconcile:
+    post:
+      tags: [Admin]
+      summary: Check every account's books against themselves
+      description: The server does this on a timer. It only reads.
+      security: [{ AdminKey: [] }]
+      responses:
+        "200":
+          description: What was found, for each product
+          content: { application/json: { schema: { type: object, additionalProperties: { $ref: "#/components/schemas/ReconcileSummary" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+components:
+  securitySchemes:
+    ProductKey:
+      type: http
+      scheme: bearer
+      description: A product API key from `BILLING_API_KEYS`. It opens that product's accounts and no others.
+    AdminKey:
+      type: http
+      scheme: bearer
+      description: The admin key from `BILLING_ADMIN_KEY`. It opens the `/v1/admin` routes and nothing else.
+
+  parameters:
+    AccountId:
+      name: account_id
+      in: path
+      required: true
+      description: Your own id for the account, up to 200 characters. Percent-encode it.
+      schema: { type: string, minLength: 1, maxLength: 200 }
+
+  responses:
+    Unauthorized:
+      description: No key, or a key that does not open this route
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    AccountNotFound:
+      description: The product has no account with this id (`account_not_found`). Open it with `POST /v1/accounts`.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Invalid:
+      description: The request is not valid (`invalid_json` or `invalid_request`, with the field in `details`)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Conflict:
+      description: The idempotency key was already used for a different request (`idempotency_conflict`)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unprocessable:
+      description: The request is well formed but the ledger cannot take it (`invalid_input`)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  schemas:
+    Ok:
+      type: object
+      required: [ok]
+      properties: { ok: { type: boolean } }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, examples: [account_not_found] }
+            message: { type: string }
+            details: { description: Where a request is wrong, when it is }
+    Plan:
+      type: object
+      required: [slug, label, monthly_price_usd, monthly_grant_credits, hard_caps, rate_limits, self_serve]
+      properties:
+        slug: { type: string }
+        label: { type: string }
+        monthly_price_usd: { type: number, description: "For display. -1 means contact sales." }
+        monthly_grant_credits: { type: integer, description: "Credits granted each 30-day cycle. -1 means no credit limit." }
+        hard_caps: { type: object, additionalProperties: { type: number }, description: "Resource name to the most of it the plan allows, for your app to enforce. -1 means no limit." }
+        rate_limits: { type: object, additionalProperties: { type: number }, description: "Dimension name to calls allowed. -1 means no limit." }
+        self_serve: { type: boolean }
+        tagline: { type: string }
+        features: { type: array, items: { type: string } }
+    ModelPrice:
+      type: object
+      required: [model_id, vendor, input_cost_per_m_usd, output_cost_per_m_usd, effective_at]
+      properties:
+        model_id: { type: string }
+        vendor: { type: string }
+        family: { type: string }
+        label: { type: string }
+        input_cost_per_m_usd: { type: number, description: What the vendor charges per million input tokens }
+        output_cost_per_m_usd: { type: number }
+        cache_read_cost_per_m_usd: { type: number }
+        cache_write_cost_per_m_usd: { type: number }
+        effective_at: { type: string, description: The day the price took effect }
+        superseded_at: { type: [string, "null"], description: The day it stopped, if it has }
+        notes: { type: string }
+    WalletState:
+      type: object
+      required: [tier_slug, monthly_grant_credits, adjustments_credits, effective_grant_credits, used_credits, pct_used, state, source]
+      properties:
+        tier_slug: { type: string, description: The account's plan }
+        monthly_grant_credits: { type: integer }
+        adjustments_credits: { type: integer, description: "Top-ups, promotions and refunds in this cycle, less credits taken back" }
+        effective_grant_credits: { type: integer, description: The plan's credits plus the adjustments }
+        used_credits: { type: integer, description: What this cycle has used }
+        pct_used: { type: integer, minimum: 0, maximum: 100 }
+        state: { enum: [ok, warn, blocked], description: "`warn` from 80% used, `blocked` at 100%" }
+        source: { type: string }
+    Parity:
+      type: object
+      required: [column_balance, derived_balance, delta, drift, credits_per_month, used_this_period, adj_this_period]
+      properties:
+        column_balance: { type: [integer, "null"] }
+        derived_balance: { type: integer }
+        delta: { type: integer }
+        drift: { type: boolean }
+        credits_per_month: { type: integer }
+        used_this_period: { type: integer }
+        adj_this_period: { type: integer }
+    Authorized:
+      oneOf:
+        - type: object
+          required: [allowed]
+          properties: { allowed: { const: true } }
+        - type: object
+          required: [allowed, reason, message]
+          properties:
+            allowed: { const: false }
+            reason: { const: insufficient_credits }
+            message: { type: string, description: Fit to show to the person }
+    Rate:
+      oneOf:
+        - type: object
+          required: [allowed]
+          properties:
+            allowed: { const: true }
+            lease_id: { type: string, description: Present for a `concurrent_*` dimension. Give it back when the call ends. }
+            expires_at: { type: string, format: date-time }
+        - type: object
+          required: [allowed, reason, message]
+          properties:
+            allowed: { const: false }
+            reason: { const: rate_limited }
+            message: { type: string }
+    PriceRequest:
+      type: object
+      required: [model_id, input_tokens, output_tokens]
+      properties:
+        account_id: { type: string }
+        model_id: { type: string }
+        input_tokens: { type: number, minimum: 0 }
+        output_tokens: { type: number, minimum: 0 }
+        cache_read_tokens: { type: number, minimum: 0 }
+        cache_write_tokens: { type: number, minimum: 0 }
+        at: { type: string, format: date-time, description: When the call happened, which decides the price in force. Default now. }
+    Priced:
+      type: object
+      required: [cost_credits, cost_usd, vendor_usd, margin_usd, margin_pct, price_source, matched_model, rate_card, vendor, breakdown]
+      properties:
+        cost_credits: { type: integer, description: Rounded up, and never below 1 }
+        cost_usd: { type: number, description: The vendor's price plus the margin }
+        vendor_usd: { type: number }
+        margin_usd: { type: number }
+        margin_pct: { type: number }
+        price_source: { enum: [canonical, account_override, fallback] }
+        matched_model: { type: string }
+        rate_card: { type: string, description: "The price-book row that priced it, as `<model>@<effective_at>`" }
+        vendor: { type: string }
+        breakdown:
+          type: object
+          properties: { input_usd: { type: number }, output_usd: { type: number }, cache_read_usd: { type: number }, cache_write_usd: { type: number } }
+    UsageRequest:
+      type: object
+      required: [kind, idempotency_key]
+      description: Exactly one of `credits` and `metered`.
+      properties:
+        kind: { enum: [run, usage] }
+        idempotency_key: { type: string, minLength: 1, maxLength: 200, description: Names the thing charged, such as a run id }
+        credits: { type: number, description: "What you priced it at. A run is rounded up; a usage charge is rounded and never below 1." }
+        metered:
+          type: object
+          required: [model_id, input_tokens, output_tokens]
+          description: The tokens of a call. The service prices it and keeps what it was as an event.
+          properties:
+            model_id: { type: string }
+            input_tokens: { type: number, minimum: 0 }
+            output_tokens: { type: number, minimum: 0 }
+            cache_read_tokens: { type: number, minimum: 0 }
+            cache_write_tokens: { type: number, minimum: 0 }
+            at: { type: string, format: date-time }
+            dimensions: { type: object, additionalProperties: { type: string }, description: Who and what it was for, to group the report by }
+        detail:
+          type: object
+          description: With `credits`, what the meter worked out, so an event can be kept. Left out if it does not hold up; the charge is made either way.
+          required: [meter]
+          properties:
+            model: { type: string }
+            quantities: { type: object, additionalProperties: { type: number } }
+            meter:
+              type: object
+              properties: { vendor_usd: { type: number }, cost_usd: { type: number }, price_source: { type: string }, rate_card: { type: string } }
+            dimensions: { type: object, additionalProperties: { type: string } }
+        cost_usd: { type: number, minimum: 0, description: For a `usage` charge, what it cost in dollars }
+        meter_sku: { type: string, description: Required for `kind` usage. Names what was metered, such as a search. }
+        ref: { type: object, additionalProperties: true }
+    UsageEvent:
+      type: object
+      properties:
+        id: { type: string }
+        account_id: { type: string, description: Your id for the account }
+        occurred_at: { type: string, format: date-time }
+        meter: { type: string }
+        model: { type: [string, "null"] }
+        rate_card: { type: [string, "null"] }
+        price_source: { type: string }
+        credits: { type: integer }
+        vendor_usd_micros: { type: integer }
+        price_usd_micros: { type: integer }
+        margin_usd_micros: { type: integer, description: The price less the vendor's cost }
+        quantities: { type: object, additionalProperties: { type: number } }
+        dimensions: { type: object, additionalProperties: { type: string } }
+        ref: { type: [object, "null"], additionalProperties: true }
+    UsageReport:
+      type: object
+      properties:
+        query: { type: object, additionalProperties: true }
+        total: { $ref: "#/components/schemas/UsageTotals" }
+        rows:
+          type: array
+          items:
+            allOf:
+              - { $ref: "#/components/schemas/UsageTotals" }
+              - { type: object, properties: { key: { type: [string, "null"] } } }
+        truncated: { type: boolean }
+        coverage:
+          type: object
+          properties:
+            charges: { type: integer }
+            charged_credits: { type: integer }
+            described: { type: integer }
+            described_credits: { type: integer }
+    UsageTotals:
+      type: object
+      properties:
+        events: { type: integer }
+        credits: { type: integer }
+        vendor_usd_micros: { type: integer }
+        price_usd_micros: { type: integer }
+        margin_usd_micros: { type: integer }
+        quantities: { type: object, additionalProperties: { type: number } }
+    OpeningStatement:
+      type: object
+      required: [product, external_id, plan, plan_grant, cycle_start, balance, adjustments, used]
+      properties:
+        product: { type: string, description: The product the account belongs to }
+        external_id: { type: string, description: Your id for the account }
+        plan: { type: string }
+        plan_grant: { type: integer, minimum: 0, description: Credits the plan grants each cycle }
+        cycle_start: { type: string, format: date-time, description: When the cycle the account is in began }
+        balance: { type: integer, description: What the account holds now. Negative is debt. }
+        adjustments: { type: integer, description: "This cycle's top-ups, refunds and promotions, less credits taken back" }
+        used: { type: integer, minimum: 0, description: Credits this cycle's usage has taken, by the old books' own count }
+        now: { type: string, format: date-time }
+    RenewalSummary:
+      type: object
+      properties: { examined: { type: integer }, reset: { type: integer }, skipped: { type: integer }, errored: { type: integer } }
+    ReconcileSummary:
+      type: object
+      properties:
+        examined: { type: integer }
+        drifted: { type: integer }
+        errored: { type: integer }
+        drifts: { type: array, items: { type: object, properties: { account_id: { type: string }, column: { type: [integer, "null"] }, derived: { type: integer }, delta: { type: integer } } } }

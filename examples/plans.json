@@ -1,0 +1,38 @@
+[
+  {
+    "slug": "free",
+    "label": "Free",
+    "monthly_price_usd": 0,
+    "monthly_grant_credits": 1000,
+    "self_serve": true,
+    "hard_caps": { "max_projects": 3, "max_seats": 1 },
+    "rate_limits": { "requests_per_minute": 30, "concurrent_requests": 2 }
+  },
+  {
+    "slug": "pro",
+    "label": "Pro",
+    "monthly_price_usd": 29,
+    "monthly_grant_credits": 300000,
+    "self_serve": true,
+    "hard_caps": { "max_projects": 25, "max_seats": 5 },
+    "rate_limits": { "requests_per_minute": 300, "concurrent_requests": 10 }
+  },
+  {
+    "slug": "business",
+    "label": "Business",
+    "monthly_price_usd": 199,
+    "monthly_grant_credits": 2500000,
+    "self_serve": true,
+    "hard_caps": { "max_projects": -1, "max_seats": 50 },
+    "rate_limits": { "requests_per_minute": 2000, "concurrent_requests": 100 }
+  },
+  {
+    "slug": "enterprise",
+    "label": "Enterprise",
+    "monthly_price_usd": -1,
+    "monthly_grant_credits": -1,
+    "self_serve": false,
+    "hard_caps": { "max_projects": -1, "max_seats": -1 },
+    "rate_limits": { "requests_per_minute": -1, "concurrent_requests": -1 }
+  }
+]

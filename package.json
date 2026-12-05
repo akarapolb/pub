@@ -1,0 +1,16 @@
+{
+  "name": "pub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pricing, usage and billing platform: a credit ledger, a usage meter and a price book behind one HTTP API.",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=20.10"
+  },
+  "scripts": {
+    "build": "pnpm --filter \"./packages/*\" run build",
+    "typecheck": "pnpm --filter \"./packages/*\" run typecheck",
+    "test": "pnpm --filter \"./packages/*\" run test",
+    "start": "pnpm --filter @pub/server run start"
+  }
+}

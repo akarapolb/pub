@@ -1,0 +1,10 @@
+{
+  "name": "@pub/examples",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Small programs that use the service the way an app would.",
+  "dependencies": {
+    "@pub/client": "workspace:*"
+  }
+}
