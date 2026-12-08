@@ -235,7 +235,7 @@ export function createLedgerBilling(opts: LedgerBillingOptions): { port: Billing
       const tier = tierOf(view.plan);
       if (unlimited(tier)) {
         const grant = tier.monthly_grant_credits;
-        return { tier_slug: tier.slug, monthly_grant_credits: grant, adjustments_credits: 0, effective_grant_credits: grant, used_credits: 0, pct_used: 0, state: "ok", source: "column" } satisfies WalletState;
+        return { tier_slug: tier.slug, monthly_grant_credits: grant, adjustments_credits: 0, effective_grant_credits: grant, used_credits: 0, pct_used: 0, state: "ok", source: "column", available_credits: -1 } satisfies WalletState;
       }
       const pct = view.effective_grant <= 0 ? 100 : Math.min(100, Math.max(0, Math.round(((view.effective_grant - view.balance) / view.effective_grant) * 100)));
       return {
@@ -248,6 +248,7 @@ export function createLedgerBilling(opts: LedgerBillingOptions): { port: Billing
         state: pct >= 100 ? "blocked" : pct >= 80 ? "warn" : "ok",
         // There is no column: the numbers are read from the account's grants.
         source: "column",
+        available_credits: Math.max(0, view.balance),
       } satisfies WalletState;
     },
 

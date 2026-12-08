@@ -362,6 +362,25 @@ export function describeBillingConformance(name: string, impl: Implementation): 
         const a = await h.signUp({ plan: "studio" });
         expect(await state(a)).toMatchObject({ tier_slug: "studio", monthly_grant_credits: STUDIO, effective_grant_credits: STUDIO, used_credits: 0 });
       });
+
+      // One figure for "what can still be spent", and it is the balance the gate decides on, so every reader agrees with it.
+      it("reports what can still be spent as available_credits: the balance the gate decides on", async () => {
+        const a = await h.signUp();
+        expect(await state(a)).toMatchObject({ available_credits: PERSONAL });
+        await h.spend(a, 30);
+        expect(await state(a)).toMatchObject({ available_credits: 70 });
+        await expectBalance(a, 70);
+        await topup(a, 50);
+        await h.port.grant({ account_id: a, credits: -40, reason: "refund", idempotency_key: randomUUID() });
+        expect(await state(a)).toMatchObject({ available_credits: 80 });
+        await expectBalance(a, 80);
+      });
+
+      it("reports no credits available, never a negative number, once an account has overdrawn", async () => {
+        const a = await h.signUp();
+        await h.spend(a, 130);
+        expect(await state(a)).toMatchObject({ available_credits: 0, used_credits: 130, state: "blocked" });
+      });
     });
 
     describe("grant", () => {
@@ -558,6 +577,20 @@ export function describeBillingConformance(name: string, impl: Implementation): 
         await expectBalance(spentFirst, PERSONAL + 500);
         await expectBalance(boughtFirst, PERSONAL + 500);
         await expectBalance(eaten, PERSONAL + 470);
+      });
+
+      // What a cycle's grant and the credits used show is not what can be spent once credits are carried in; the balance is.
+      it("counts what was carried into the new cycle as available, which the cycle's grant and its use do not show", async () => {
+        // Grant 100, 500 bought, nothing spent: all 500 carry, so 600 can be spent, while the cycle's grant is 100 and nothing is used.
+        const a = await h.signUp({ startedAt: anchor });
+        await h.topUp(a, 500, plus(anchor, 3));
+        await jobOnDay(30.04);
+        expect(await state(a)).toMatchObject({ available_credits: PERSONAL + 500, effective_grant_credits: PERSONAL, used_credits: 0 });
+        await expectBalance(a, PERSONAL + 500);
+        await h.spend(a, 40, plus(anchor, 30.5));
+        h.setNow(plus(anchor, 31));
+        expect(await state(a)).toMatchObject({ available_credits: PERSONAL + 500 - 40 });
+        await expectBalance(a, PERSONAL + 500 - 40);
       });
 
       // Credits taken back (a refund, a clawback) come off what was bought before the plan grant, which is gone at the

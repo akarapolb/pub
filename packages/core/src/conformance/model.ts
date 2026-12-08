@@ -92,6 +92,7 @@ function snapshot(a: Account): WalletState {
   return {
     tier_slug: a.plan, monthly_grant_credits: a.grant, adjustments_credits: adjustments, effective_grant_credits: effective,
     used_credits: Math.max(0, used), pct_used: pct, state: pct >= 100 ? "blocked" : pct >= 80 ? "warn" : "ok", source: "column",
+    available_credits: Math.max(0, replay(a.entries) + a.skew),
   };
 }
 

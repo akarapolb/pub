@@ -315,7 +315,7 @@ describe.skipIf(!dbTestsEnabled)("the ledger adapter", () => {
         expect(await authorize(a, 1_000_000)).toEqual({ allowed: true });
         expect(await port.state({ account_id: a })).toEqual({
           tier_slug: "unlimited-test", monthly_grant_credits: -1, adjustments_credits: 0, effective_grant_credits: -1,
-          used_credits: 0, pct_used: 0, state: "ok", source: "column",
+          used_credits: 0, pct_used: 0, state: "ok", source: "column", available_credits: -1,
         });
         await sleep(100);
         expect(eventsOf("balance.overdrawn", a)).toEqual([]);

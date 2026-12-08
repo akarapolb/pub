@@ -78,6 +78,12 @@ export interface WalletState {
   pct_used: number;
   state: "ok" | "warn" | "blocked";
   source: "column" | "sum";
+  /**
+   * What the account can still spend, as one figure for everything that asks: the balance `authorize` decides on, so
+   * credits carried in from earlier cycles are in it, though neither the cycle's grant nor the credits used show them.
+   * Never below 0; -1 on a plan with no limit.
+   */
+  available_credits: number;
 }
 
 /** Credits added to an account outside usage (a top-up, refund or promo); negative takes credits back. */

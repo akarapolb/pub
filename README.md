@@ -48,7 +48,7 @@ curl -s -X POST $URL/v1/accounts/user-1/usage -H "Authorization: Bearer $KEY" -H
 # {"ok":true,"credits":38,"priced":{...}}
 
 curl -s $URL/v1/accounts/user-1/state -H "Authorization: Bearer $KEY"
-# {"tier_slug":"personal","monthly_grant_credits":100,...,"used_credits":38,"pct_used":38,"state":"ok",...}
+# {"tier_slug":"personal","monthly_grant_credits":100,...,"used_credits":38,"pct_used":38,"state":"ok",...,"available_credits":62}
 ```
 
 [examples/integrate.mjs](examples/integrate.mjs) and [examples/integrate.py](examples/integrate.py) do the whole thing from

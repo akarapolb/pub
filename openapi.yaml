@@ -491,7 +491,7 @@ components:
         notes: { type: string }
     WalletState:
       type: object
-      required: [tier_slug, monthly_grant_credits, adjustments_credits, effective_grant_credits, used_credits, pct_used, state, source]
+      required: [tier_slug, monthly_grant_credits, adjustments_credits, effective_grant_credits, used_credits, pct_used, state, source, available_credits]
       properties:
         tier_slug: { type: string, description: The account's plan }
         monthly_grant_credits: { type: integer }
@@ -501,6 +501,7 @@ components:
         pct_used: { type: integer, minimum: 0, maximum: 100 }
         state: { enum: [ok, warn, blocked], description: "`warn` from 80% used, `blocked` at 100%" }
         source: { type: string }
+        available_credits: { type: integer, minimum: -1, description: "What the account can still spend: the balance `authorize` decides on, so credits carried in from earlier cycles count. Never below 0; -1 on a plan with no credit limit." }
     Parity:
       type: object
       required: [column_balance, derived_balance, delta, drift, credits_per_month, used_this_period, adj_this_period]

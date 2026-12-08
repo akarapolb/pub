@@ -101,6 +101,7 @@ describe.skipIf(!dbTestsEnabled)("the HTTP API", () => {
       const a = await open("personal");
       expect((await call("GET", `/v1/accounts/${a}/state`)).body).toEqual({
         tier_slug: "personal", monthly_grant_credits: 100, adjustments_credits: 0, effective_grant_credits: 100, used_credits: 0, pct_used: 0, state: "ok", source: "column",
+        available_credits: 100,
       });
 
       expect((await call("POST", `/v1/accounts/${a}/authorize`, { body: { estimate_credits: 70 } })).body).toEqual({ allowed: true });
@@ -111,16 +112,19 @@ describe.skipIf(!dbTestsEnabled)("the HTTP API", () => {
       const usage = { kind: "run", idempotency_key: "run-1", credits: 30 };
       expect((await call("POST", `/v1/accounts/${a}/usage`, { body: usage })).body).toEqual({ ok: true });
       expect((await call("POST", `/v1/accounts/${a}/usage`, { body: usage })).status).toBe(200);
-      expect((await call("GET", `/v1/accounts/${a}/state`)).body).toMatchObject({ used_credits: 30, pct_used: 30 });
+      expect((await call("GET", `/v1/accounts/${a}/state`)).body).toMatchObject({ used_credits: 30, pct_used: 30, available_credits: 70 });
 
       const topup = { credits: 500, reason: "topup", idempotency_key: "pay-1" };
       expect((await call("POST", `/v1/accounts/${a}/grants`, { body: topup })).body).toEqual({ ok: true });
       await call("POST", `/v1/accounts/${a}/grants`, { body: topup });
-      expect((await call("GET", `/v1/accounts/${a}/state`)).body).toMatchObject({ adjustments_credits: 500, effective_grant_credits: 600, used_credits: 30 });
+      expect((await call("GET", `/v1/accounts/${a}/state`)).body).toMatchObject({ adjustments_credits: 500, effective_grant_credits: 600, used_credits: 30, available_credits: 570 });
 
       expect((await call("PUT", `/v1/accounts/${a}/plan`, { body: { plan: "studio", new_cycle: true, idempotency_key: "buy-1" } })).body).toEqual({ applied: true });
-      expect((await call("GET", `/v1/accounts/${a}/state`)).body).toMatchObject({ tier_slug: "studio", monthly_grant_credits: 1000 });
-      // What was bought carries into the new cycle: 1,000 of the plan and 500 bought.
+      // What was bought carries into the new cycle: 1,000 of the plan and 500 bought, so 1,500 is available though the
+      // cycle's grant is 1,000 and none of it is used.
+      expect((await call("GET", `/v1/accounts/${a}/state`)).body).toMatchObject({
+        tier_slug: "studio", monthly_grant_credits: 1000, used_credits: 0, available_credits: 1500,
+      });
       expect((await call("POST", `/v1/accounts/${a}/authorize`, { body: { estimate_credits: 1500 } })).body).toEqual({ allowed: true });
       expect((await call("POST", `/v1/accounts/${a}/authorize`, { body: { estimate_credits: 1501 } })).body.allowed).toBe(false);
 

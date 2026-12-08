@@ -69,7 +69,7 @@ POST /v1/accounts
 
 GET /v1/accounts/user-1/state
 → 200 {"tier_slug":"personal","monthly_grant_credits":100,"adjustments_credits":0,"effective_grant_credits":100,
-       "used_credits":0,"pct_used":0,"state":"ok","source":"column"}
+       "used_credits":0,"pct_used":0,"state":"ok","source":"column","available_credits":100}
 ```
 
 ### Ask before work

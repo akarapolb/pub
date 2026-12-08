@@ -62,6 +62,11 @@ wrong.
 | `used_credits` | The effective grant less what is left, never below zero |
 | `pct_used` | `used / effective`, 0 to 100 |
 | `state` | `ok`, `warn` from 80% used, `blocked` at 100% |
+| `available_credits` | What the account can still spend: the balance `authorize` decides on. Never below zero; `-1` on a plan with no credit limit |
+
+Read `available_credits` for "credits left". It counts what was carried in from earlier cycles, which the cycle's grant does
+not, so `effective_grant_credits` less `used_credits` is not what can be spent once credits are carried in: an account that
+carried 500 into a plan of 100 reads `effective_grant_credits: 100`, `used_credits: 0` and `available_credits: 600`.
 
 The balance itself is never stored as a number. It is worked out from the credits in effect and not expired, less any debt, so
 there is no balance column that can disagree with the entries.

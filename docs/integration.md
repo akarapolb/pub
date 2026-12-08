@@ -83,8 +83,12 @@ at the moment of payment.
 
 ```ts
 const s = await billing.state({ account_id });
-// s.used_credits of s.effective_grant_credits, s.pct_used, and s.state: "ok" | "warn" | "blocked"
+// s.available_credits left to spend; s.used_credits of s.effective_grant_credits, s.pct_used, and s.state: "ok" | "warn" | "blocked"
 ```
+
+`available_credits` is the balance that `authorize` decides on, so a "credits left" line built from it agrees with what the
+account is allowed to do. It includes credits carried in from earlier cycles, which neither the cycle's grant nor the credits
+used show. It is never below 0, and it is `-1` on a plan with no credit limit.
 
 `warn` begins at 80% used and `blocked` at 100%. `billing.periodStart` says when the cycle began, for a "resets on…" line. For
 what a customer used, by model or agent or day, `billing.usageReport({ account, group_by: "dimension:agent_id" })`.
