@@ -77,11 +77,13 @@ describe("when the service fails", () => {
     expect(e).toBeInstanceOf(BillingUnavailableError);
   });
 
-  it("lets authorize and acquireRate through when the service is down and it was told to, and not when it was not", async () => {
+  it("lets authorize, acquireRate and quota through when the service is down and it was told to, and not when it was not", async () => {
     const down = () => fakeFetch(apiError(500, "internal"));
     expect(await client(down(), { failOpen: true, retries: 0 }).authorize({ account_id: "a", estimate_credits: 1 })).toEqual({ allowed: true });
     expect(await client(down(), { failOpen: true, retries: 0 }).acquireRate({ account_id: "a", dimension: "concurrent_runs" })).toMatchObject({ allowed: true });
+    expect(await client(down(), { failOpen: true, retries: 0 }).quota({ account_id: "a", name: "max_agents", used: 9 })).toEqual({ allowed: true });
     await expect(client(down(), { retries: 0 }).authorize({ account_id: "a", estimate_credits: 1 })).rejects.toBeInstanceOf(BillingApiError);
+    await expect(client(down(), { retries: 0 }).quota({ account_id: "a", name: "max_agents", used: 9 })).rejects.toBeInstanceOf(BillingApiError);
     // A refusal is an answer, not an outage: failing open does not skip it.
     await expect(client(fakeFetch(apiError(404, "account_not_found")), { failOpen: true }).authorize({ account_id: "a", estimate_credits: 1 })).rejects.toBeInstanceOf(BillingApiError);
   });
@@ -188,6 +190,18 @@ describe("limits on calls in flight", () => {
     r.release();
     expect(f.calls).toHaveLength(1);
     expect(f.calls[0]!.body).toEqual({ dimension: "runs_per_minute", weight: 3 });
+  });
+
+  it("passes report_only on, and sends a quota question with what the caller counted", async () => {
+    const f = fakeFetch(reply(200, { allowed: true }));
+    const c = client(f);
+    await c.acquireRate({ account_id: "a", dimension: "runs_per_minute", report_only: true });
+    await c.quota({ account_id: "a b", name: "max_agents", used: 4, adding: 2 });
+    await c.quota({ account_id: "a", name: "max_agents", used: Number.NaN });
+    expect(f.calls[0]!.body).toEqual({ dimension: "runs_per_minute", report_only: true });
+    expect(f.calls[1]!.url).toBe("https://billing.test/v1/accounts/a%20b/quota");
+    expect(f.calls[1]!.body).toEqual({ name: "max_agents", used: 4, adding: 2 });
+    expect(f.calls[2]!.body).toEqual({ name: "max_agents", used: null });
   });
 
   it("does not send a request for a slot twice: a repeat could take two", async () => {

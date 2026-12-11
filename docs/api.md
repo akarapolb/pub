@@ -11,7 +11,7 @@ running service.
   accounts. The admin key opens `/v1/admin/*` and nothing else.
 - **Account ids** go in the path. Percent-encode them (`org/42` is `org%2F42`). Up to 200 characters.
 - **Idempotency keys** go in the body of every call that changes anything. See [concepts](concepts.md#idempotency).
-- **A refusal to spend is an answer, not an error.** `authorize` and `rate` answer 200 with `allowed: false`.
+- **A refusal is an answer, not an error.** `authorize`, `rate` and `quota` answer 200 with `allowed: false`.
 - **Dates** are ISO 8601. **Money** in reports is whole micro-dollars. **Credits** are whole numbers.
 
 ### Errors
@@ -32,7 +32,7 @@ Always `{ "error": { "code", "message", "details" } }`. The `code` is for your p
 | 503 | `unavailable` | The database cannot be reached. Send it again |
 | 500 | `internal` | Something went wrong in the server, and the log says what. The answer never does |
 
-After a 503 or a timeout, send again: every read, `authorize`, `price`, and every call that carries an idempotency key is safe to
+After a 503 or a timeout, send again: every read, `authorize`, `quota`, `price`, and every call that carries an idempotency key is safe to
 repeat. Two are not: `rate` takes a slot each time it answers `allowed`, and a `plan` change sent without a key is applied each time.
 
 ## The calls
@@ -50,6 +50,7 @@ repeat. Two are not: `rate` takes a slot each time it answers `allowed`, and a `
 | `POST /v1/accounts/{id}/grants` | Add credits (top-up, promotion) or take some back (refund) |
 | `POST /v1/accounts/{id}/rate` | May it make another call now? |
 | `DELETE /v1/leases/{lease_id}` | Give back the slot of a call that ended |
+| `POST /v1/accounts/{id}/quota` | Is what it has within its plan's numbers? |
 | `POST /v1/price` | What a call costs, without charging it |
 | `GET /v1/plans`, `GET /v1/prices` | The catalog, and the price book with the margin |
 | `GET /v1/usage/report` | Usage added up over a window |
@@ -164,6 +165,18 @@ POST /v1/accounts/user-1/rate
 {"dimension":"runs_per_minute","weight":1}
 → 200 {"allowed":true}            (a window of calls needs nothing given back)
 → 200 {"allowed":false,"reason":"rate_limited","message":"Rate limit hit on runs_per_minute (Free trial plan: 10/min). Wait a moment or upgrade your plan."}
+
+POST /v1/accounts/user-1/rate
+{"dimension":"runs_per_minute","report_only":true}   (counted apart, to see what a limit would do)
+→ 200 {"allowed":true}
+```
+
+### Ask about a cap
+
+```
+POST /v1/accounts/user-1/quota
+{"name":"max_agents","used":5}
+→ 200 {"allowed":false,"reason":"quota_reached","limit":5,"message":"Your Free trial plan allows 5 agents. You're at 5. Upgrade to Studio for 25."}
 ```
 
 ### Price a call without charging it

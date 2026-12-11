@@ -81,7 +81,14 @@ const PRODUCT = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ensureBody = z.object({ account_id: id, plan: planName });
 /** `null` is how a client says "not a number" (JSON has no NaN), which the port reads as nothing to ask for. */
 const authorizeBody = z.object({ estimate_credits: z.number().nullable() });
-const rateBody = z.object({ dimension: z.string().min(1).max(64), weight: z.number().finite().positive().optional(), ttl_seconds: z.number().int().min(1).max(86_400).optional() });
+const rateBody = z.object({
+  dimension: z.string().min(1).max(64),
+  weight: z.number().finite().positive().optional(),
+  report_only: z.boolean().optional(),
+  ttl_seconds: z.number().int().min(1).max(86_400).optional(),
+});
+/** `null` is "not a number", as for `authorize`: the port refuses nothing on it. */
+const quotaBody = z.object({ name: z.string().min(1).max(64), used: z.number().nullable(), adding: z.number().nullable().optional() });
 const grantBody = z.object({ credits, reason: z.enum(["topup", "refund", "promo"]), idempotency_key: key, ref: z.record(z.unknown()).optional() });
 const planBody = z.object({ plan: planName, new_cycle: z.boolean().optional(), idempotency_key: key.optional() });
 const priceBody = z.object({
@@ -244,12 +251,17 @@ export function createApp(deps: AppDeps): BillingApp {
   v1.post("/accounts/:id/rate", asProduct, async (c) => {
     const b = await json(c, rateBody);
     const product = c.get("product");
-    const r = await billing(product).port.acquireRate({ account_id: accountOf(c), dimension: b.dimension, weight: b.weight });
+    const r = await billing(product).port.acquireRate({ account_id: accountOf(c), dimension: b.dimension, weight: b.weight, report_only: b.report_only });
     if (!r.allowed) return c.json({ allowed: false, reason: r.reason, message: r.message });
     // A slot for a call in flight is given back with a lease; a window of calls in a minute needs nothing given back.
     if (!isConcurrentDimension(b.dimension)) return c.json({ allowed: true });
     const lease = leases.open(product, r.release, b.ttl_seconds === undefined ? undefined : b.ttl_seconds * 1000);
     return c.json({ allowed: true, lease_id: lease.id, expires_at: lease.expires_at.toISOString() });
+  });
+  v1.post("/accounts/:id/quota", asProduct, async (c) => {
+    const b = await json(c, quotaBody);
+    const adding = b.adding === null ? Number.NaN : b.adding;
+    return c.json(await billing(c.get("product")).port.quota({ account_id: accountOf(c), name: b.name, used: b.used ?? Number.NaN, adding }));
   });
   v1.delete("/leases/:lease_id", asProduct, (c) => {
     leases.release(c.get("product"), c.req.param("lease_id"));

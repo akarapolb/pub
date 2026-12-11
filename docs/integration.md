@@ -106,7 +106,15 @@ try {
 ```
 
 Dimensions are the names in the account's plan. `weight` makes one limit count tokens, or dollars, instead of calls:
-`{ dimension: "tokens_per_minute", weight: promptTokens }`.
+`{ dimension: "tokens_per_minute", weight: promptTokens }`. Before you apply a new limit, ask with `report_only: true` and log
+the refusals instead of acting on them.
+
+A cap on what an account has is yours to count and billing's to judge:
+
+```ts
+const cap = await billing.quota({ account_id, name: "max_agents", used: await countAgents(account_id) });
+if (!cap.allowed) return { error: cap.message }; // names the plan, the number and the plan that allows more
+```
 
 ## When billing is down
 
@@ -116,7 +124,7 @@ You choose, call by call, and the client's defaults are the strict ones.
 | --- | --- |
 | `recordUsage` | Retries under the same key, then `onUsageError`. Never throws. Keep your own copy if you cannot afford to lose one |
 | `grant`, `applyPlan` | Throws. Let it fail and be retried |
-| `authorize`, `acquireRate` | Throws. With `failOpen: true` it lets the call through instead |
+| `authorize`, `acquireRate`, `quota` | Throws. With `failOpen: true` it lets the call through instead |
 
 `failOpen` is right for work that is cheap or whose loss is cheap to absorb, because every charge is still recorded when billing
 is back and an overdrawn account is simply refused from then on. It is wrong where the cost of unpaid work is large: leave it
@@ -140,6 +148,22 @@ setInterval(() => void jobs.renewGrants(), 15 * 60_000); // accounts nobody touc
 
 The library calls `billing.price` the same way, and raises [events](concepts.md#events) to whoever subscribed with
 `onBillingEvent`. Write your code against `BillingPort` and you can swap one for the other.
+
+Each process counts the [limits on calls](concepts.md#limits-on-calls) in its own memory. Give them a Redis and they share one
+count:
+
+```ts
+import { Redis } from "ioredis"; // or anything with the same `eval` and `zrem`
+import { createLedgerBilling, memoryRateStore, redisRateStore, withFallback } from "@pub/core/ledger";
+
+const redis = new Redis(process.env.REDIS_URL!);
+redis.on("error", (e) => console.warn("redis:", e.message));
+const rates = withFallback(redisRateStore(redis), memoryRateStore());
+const { port } = createLedgerBilling({ db, product: "myapp", rates });
+```
+
+`withFallback` keeps a Redis that is away from refusing anyone: each process counts alone until it answers again. A slot held
+by a process that dies is freed within a minute.
 
 ## Moving from a balance you already keep
 

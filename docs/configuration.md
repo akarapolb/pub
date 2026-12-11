@@ -65,7 +65,7 @@ the account's own, when it grants more credits).
 | `monthly_price_usd` | For display. `-1` means contact sales. Default 0 |
 | `self_serve` | Whether it can be taken without talking to anyone. Default true |
 | `rate_limits` | Name to limit, for [`/rate`](concepts.md#limits-on-calls). A name starting `concurrent_` counts calls in flight; others count a rolling minute. `-1` is no limit. A name not listed is not limited |
-| `hard_caps` | Name to the most of a resource the plan allows. Returned by `GET /v1/plans` for your app to enforce; the service does not count your resources |
+| `hard_caps` | Name to the most of a resource the plan allows. Your app counts and asks [`/quota`](concepts.md#caps-on-what-an-account-has), or reads the numbers from `GET /v1/plans`; the service does not count your resources |
 | `tagline`, `features` | Display copy, passed through |
 
 A file with mistakes is refused at start, with each one named: `BILLING_PLANS_FILE (plans.json): plans[1].slug: …`. See

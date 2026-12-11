@@ -110,7 +110,7 @@ export function describeBillingConformance(name: string, impl: Implementation): 
       await h.cleanup();
     });
 
-    const eventsOf = <T extends "balance.exhausted" | "balance.overdrawn" | "balance.drifted" | "rate.limited">(type: T, account_id: string): EventOf<T>[] =>
+    const eventsOf = <T extends "balance.exhausted" | "balance.overdrawn" | "balance.drifted" | "rate.limited" | "quota.reached">(type: T, account_id: string): EventOf<T>[] =>
       seen.filter((e): e is EventOf<T> => e.type === type && "account_id" in e && e.account_id === account_id);
 
     const authorize = (account_id: string, estimate_credits: number) => h.port.authorize({ account_id, estimate_credits });
@@ -685,7 +685,21 @@ export function describeBillingConformance(name: string, impl: Implementation): 
         const events = await eventually(() => eventsOf("rate.limited", a), (e) => e.length > 0);
         expect(events[0]).toMatchObject({ dimension: "concurrent_runs", limit });
         releases[0]!();
+        releases[0]!();
         expect((await h.port.acquireRate({ account_id: a, dimension: "concurrent_runs" })).allowed).toBe(true);
+        expect((await h.port.acquireRate({ account_id: a, dimension: "concurrent_runs" })).allowed).toBe(false);
+      });
+
+      it("counts a report-only use apart from the real ones, and sends no event when it is over", async () => {
+        const a = await h.signUp();
+        const take = (report_only?: boolean) => h.port.acquireRate({ account_id: a, dimension: "concurrent_runs", report_only });
+        for (let i = 0; i < limits().concurrent_runs; i++) expect((await take(true)).allowed).toBe(true);
+        expect(await take(true)).toMatchObject({ allowed: false, reason: "rate_limited" });
+        expect((await take()).allowed).toBe(true);
+        // An event from the refusal above would have arrived by now, ahead of this one.
+        for (let i = 1; i < limits().concurrent_runs; i++) await take();
+        expect((await take()).allowed).toBe(false);
+        expect(await eventually(() => eventsOf("rate.limited", a), (e) => e.length > 0)).toHaveLength(1);
       });
 
       it("refuses beyond the plan's runs per minute, and counts each account on its own", async () => {
@@ -695,6 +709,84 @@ export function describeBillingConformance(name: string, impl: Implementation): 
         for (let i = 0; i < limit; i++) expect((await h.port.acquireRate({ account_id: a, dimension: "runs_per_minute" })).allowed).toBe(true);
         expect(await h.port.acquireRate({ account_id: a, dimension: "runs_per_minute" })).toMatchObject({ allowed: false, reason: "rate_limited" });
         expect((await h.port.acquireRate({ account_id: b, dimension: "runs_per_minute" })).allowed).toBe(true);
+      });
+    });
+
+    // The caller counts what it has and billing knows the plan, so a cap is judged without billing holding the things it caps.
+    describe("quota", () => {
+      const personal = () => tierBySlug("personal")!;
+      const studio = () => tierBySlug("studio")!;
+      const quota = (account_id: string, name: string, used: number, adding?: number) =>
+        h.port.quota({ account_id, name, used, ...(adding === undefined ? {} : { adding }) });
+
+      it("allows what is under the plan's cap and refuses at it, saying which plan, how many it allows and what lifts it", async () => {
+        const a = await h.signUp();
+        const cap = personal().hard_caps.max_agents;
+        expect(await quota(a, "max_agents", cap - 1)).toEqual({ allowed: true });
+        const refused = await quota(a, "max_agents", cap);
+        expect(refused).toMatchObject({ allowed: false, reason: "quota_reached", limit: cap });
+        if (refused.allowed) return;
+        expect(refused.message).toContain("Free trial");
+        expect(refused.message).toContain(`${cap} agents`);
+        expect(refused.message).toContain(`Upgrade to Studio for ${studio().hard_caps.max_agents}`);
+      });
+
+      it("reports quota.reached with the cap, the count and the next plan that lifts it", async () => {
+        const a = await h.signUp();
+        const cap = personal().hard_caps.max_flows;
+        await quota(a, "max_flows", cap);
+        const events = await eventually(() => eventsOf("quota.reached", a), (e) => e.length > 0);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ resource: "flows", plan_label: "Free trial", count: cap, cap });
+        expect(events[0]!.upgrade_hint).toContain("Upgrade to Studio");
+        await quota(a, "max_flows", cap - 1);
+        await sleep(100);
+        expect(eventsOf("quota.reached", a)).toHaveLength(1);
+      });
+
+      it("counts what the caller is about to add, and with nothing to add asks only whether the account is already over", async () => {
+        const a = await h.signUp();
+        const cap = personal().hard_caps.max_agents;
+        expect((await quota(a, "max_agents", cap - 2, 2)).allowed).toBe(true);
+        expect(await quota(a, "max_agents", cap - 2, 3)).toMatchObject({ allowed: false, reason: "quota_reached" });
+        expect((await quota(a, "max_agents", cap, 0)).allowed).toBe(true);
+        expect((await quota(a, "max_agents", cap + 1, 0)).allowed).toBe(false);
+      });
+
+      it("takes the cap from the account's plan as it is now", async () => {
+        const a = await h.signUp();
+        const free = personal().hard_caps.max_agents;
+        const paid = studio().hard_caps.max_agents;
+        expect((await quota(a, "max_agents", free)).allowed).toBe(false);
+        expect(await h.port.applyPlan({ account_id: a, plan: "studio" })).toBe(true);
+        expect((await quota(a, "max_agents", free)).allowed).toBe(true);
+        expect(await quota(a, "max_agents", paid)).toMatchObject({ allowed: false, limit: paid });
+      });
+
+      it("never refuses on a plan with no limit", async () => {
+        const a = await h.signUp({ plan: "business" });
+        expect(tierBySlug("business")!.hard_caps.max_agents).toBeLessThan(0);
+        expect(await quota(a, "max_agents", 1_000_000)).toEqual({ allowed: true });
+        await sleep(100);
+        expect(eventsOf("quota.reached", a)).toHaveLength(0);
+      });
+
+      it("does not limit what the plan does not list", async () => {
+        const a = await h.signUp();
+        expect(await quota(a, "max_widgets", 1_000_000)).toEqual({ allowed: true });
+      });
+
+      it("judges a ceiling per minute as a rate: past it only when what was used is over the number, and reports rate.limited", async () => {
+        const a = await h.signUp();
+        const tokens = personal().rate_limits.tokens_per_minute;
+        const dollars = personal().rate_limits.vendor_usd_per_minute;
+        expect((await quota(a, "tokens_per_minute", tokens, 0)).allowed).toBe(true);
+        expect((await quota(a, "vendor_usd_per_minute", dollars, 0)).allowed).toBe(true);
+        expect(await quota(a, "tokens_per_minute", tokens + 1, 0)).toMatchObject({ allowed: false, reason: "rate_limited", limit: tokens });
+        expect((await quota(a, "vendor_usd_per_minute", dollars + 0.01, 0)).allowed).toBe(false);
+        const events = await eventually(() => eventsOf("rate.limited", a), (e) => e.length > 1);
+        expect(events[0]).toMatchObject({ dimension: "tokens_per_minute", plan_label: "Free trial", limit: tokens, load: tokens + 1, weight: 0 });
+        expect(events[1]).toMatchObject({ dimension: "vendor_usd_per_minute" });
       });
     });
   });

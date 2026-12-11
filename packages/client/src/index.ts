@@ -5,8 +5,8 @@
  *
  * Failure follows the port. `recordUsage` never rejects: work that has already happened must not fail because billing was
  * down, so it retries under the same key and then hands the error to `onUsageError`. `grant` rejects, so a payment is retried
- * and not lost. `authorize` and `acquireRate` throw when the service cannot be reached, unless `failOpen` says to let the
- * call through.
+ * and not lost. `authorize`, `acquireRate` and `quota` throw when the service cannot be reached, unless `failOpen` says to
+ * let the call through.
  */
 import {
   METER_CONSTANTS,
@@ -23,6 +23,8 @@ import {
   type ParityResult,
   type PlanInput,
   type PricingTier,
+  type QuotaInput,
+  type QuotaResult,
   type RateInput,
   type RateResult,
   type UsageRecord,
@@ -65,7 +67,7 @@ export interface BillingClientOptions {
   timeoutMs?: number;
   /** Extra tries after a network failure or a 5xx, for calls that are safe to repeat. Default 2. */
   retries?: number;
-  /** What `authorize` and `acquireRate` do when the service is down: let the call through. Default false, which throws. */
+  /** What `authorize`, `acquireRate` and `quota` do when the service is down: let the call through. Default false, which throws. */
   failOpen?: boolean;
   /** Told about a usage record that could not be sent after the retries. Without it the failure is a console warning. */
   onUsageError?: (error: unknown, usage: UsageRecord) => void;
@@ -205,10 +207,10 @@ export function createBillingClient(opts: BillingClientOptions): BillingClient {
       }
     },
 
-    async acquireRate({ account_id, dimension, weight }: RateInput): Promise<RateResult> {
+    async acquireRate({ account_id, dimension, weight, report_only }: RateInput): Promise<RateResult> {
       await Promise.allSettled([...releasing]);
       try {
-        const r = await call<{ allowed: boolean; message?: string; lease_id?: string }>("POST", `${account(account_id)}/rate`, { body: { dimension, weight } });
+        const r = await call<{ allowed: boolean; message?: string; lease_id?: string }>("POST", `${account(account_id)}/rate`, { body: { dimension, weight, report_only } });
         if (!r.allowed) return { allowed: false, reason: "rate_limited", message: r.message ?? "rate limited" };
         let released = false;
         return {
@@ -224,6 +226,16 @@ export function createBillingClient(opts: BillingClientOptions): BillingClient {
         };
       } catch (e) {
         if (opts.failOpen && isUnavailable(e)) return { allowed: true, release: () => {} };
+        throw e;
+      }
+    },
+
+    async quota({ account_id, name, used, adding }: QuotaInput): Promise<QuotaResult> {
+      try {
+        const body = { name, used: wire(used), adding: adding === undefined ? undefined : wire(adding) };
+        return await call<QuotaResult>("POST", `${account(account_id)}/quota`, { body, safe: true });
+      } catch (e) {
+        if (opts.failOpen && isUnavailable(e)) return { allowed: true };
         throw e;
       }
     },
@@ -329,4 +341,4 @@ export function createBillingClient(opts: BillingClientOptions): BillingClient {
   };
 }
 
-export type { AuthorizeResult, BillingPort, MeterInput, MeterResult, PricingTier, RateResult, UsageRecord, WalletState } from "@pub/core";
+export type { AuthorizeResult, BillingPort, MeterInput, MeterResult, PricingTier, QuotaResult, RateResult, UsageRecord, WalletState } from "@pub/core";

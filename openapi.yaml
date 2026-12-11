@@ -303,7 +303,8 @@ paths:
         counts calls in flight: a call that is allowed comes with a `lease_id`, which must be given back with
         `DELETE /v1/leases/{lease_id}` when the call ends. A lease that is never given back is freed on its own after
         `ttl_seconds` (default 30 minutes). Every other dimension counts calls in a rolling minute and needs nothing given back.
-        A dimension the plan does not mention is not limited. Limits are counted in the memory of the server that answers.
+        A dimension the plan does not mention is not limited, and an account billing has not been told about is held to the
+        catalog's fallback plan. Limits are counted in the memory of the server that answers.
       parameters: [{ $ref: "#/components/parameters/AccountId" }]
       requestBody:
         required: true
@@ -315,12 +316,39 @@ paths:
               properties:
                 dimension: { type: string, examples: [runs_per_minute, concurrent_runs] }
                 weight: { type: number, exclusiveMinimum: 0, default: 1, description: How much of the limit this call uses, such as its tokens }
+                report_only: { type: boolean, default: false, description: "Count this apart from the calls that are limited and report nothing, to see what a limit would do before applying it" }
                 ttl_seconds: { type: integer, minimum: 1, maximum: 86400 }
       responses:
         "200": { description: The answer, content: { application/json: { schema: { $ref: "#/components/schemas/Rate" } } } }
         "400": { $ref: "#/components/responses/Invalid" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/AccountNotFound" }
+
+  /v1/accounts/{account_id}/quota:
+    post:
+      tags: [Limits]
+      summary: Is the account within one of its plan's numbers?
+      description: |
+        Your app counts, billing knows the plan. `name` is one of the plan's `hard_caps` (such as `max_agents`) or
+        `rate_limits` (such as `tokens_per_minute`), `used` is what you counted, and `adding` is what you are about to add.
+        It is refused when `used + adding` is more than the plan's number; `adding: 0` asks only whether the account is
+        already over. A name the plan does not list, or lists as -1, is not limited, and an account billing has not been
+        told about is held to the catalog's fallback plan. Nothing is counted or held.
+      parameters: [{ $ref: "#/components/parameters/AccountId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, used]
+              properties:
+                name: { type: string, examples: [max_agents, tokens_per_minute] }
+                used: { type: [number, "null"], description: "How many the account has now, or how much it used in the last minute. `null` means not a number, which refuses nothing." }
+                adding: { type: [number, "null"], default: 1, description: What you are about to add }
+      responses:
+        "200": { description: The answer, content: { application/json: { schema: { $ref: "#/components/schemas/Quota" } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
 
   /v1/leases/{lease_id}:
     delete:
@@ -538,6 +566,19 @@ components:
             allowed: { const: false }
             reason: { const: rate_limited }
             message: { type: string }
+    Quota:
+      oneOf:
+        - type: object
+          required: [allowed]
+          properties:
+            allowed: { const: true }
+        - type: object
+          required: [allowed, reason, message, limit]
+          properties:
+            allowed: { const: false }
+            reason: { enum: [quota_reached, rate_limited], description: "`quota_reached` for a cap, `rate_limited` for a number per minute" }
+            message: { type: string, description: Fit to show to the person }
+            limit: { type: number, description: The plan's number }
     PriceRequest:
       type: object
       required: [model_id, input_tokens, output_tokens]

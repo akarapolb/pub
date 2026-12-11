@@ -12,7 +12,7 @@ It runs against three things in this repository:
 | [`conformance.http.db.test.ts`](../packages/server/src/conformance.http.db.test.ts) | The whole path a caller uses: `@pub/client`, over HTTP, into the API, onto the ledger. If the HTTP layer changed what billing does, a test here fails |
 
 It covers `authorize`, `recordUsage`, usage events, `state`, `grant`, `applyPlan`, `ensureAccount`, `parity` and `periodStart`,
-`renewGrants`, `reconcile` and `acquireRate`.
+`renewGrants`, `reconcile`, `acquireRate` and `quota`.
 
 ## What an implementation supplies
 

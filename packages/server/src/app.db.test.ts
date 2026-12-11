@@ -286,6 +286,31 @@ describe.skipIf(!dbTestsEnabled)("the HTTP API", () => {
       expect(first.body).toEqual({ allowed: true });
       expect((await take(1)).body).toMatchObject({ allowed: false, reason: "rate_limited" });
     });
+
+    it("counts a report-only use apart, so it takes nothing from the calls that are limited", async () => {
+      const a = await open("personal");
+      const take = (report_only?: boolean) => call("POST", `/v1/accounts/${a}/rate`, { body: { dimension: "concurrent_runs", report_only } });
+      for (let i = 0; i < 3; i++) expect((await take(true)).body.allowed).toBe(true);
+      expect((await take(true)).body).toMatchObject({ allowed: false, reason: "rate_limited" });
+      expect((await take()).body.allowed).toBe(true);
+    });
+
+    it("judges a plan's cap on the count it is sent, and refuses nothing on a count that is not a number", async () => {
+      const a = await open("personal");
+      const ask = (body: unknown) => call("POST", `/v1/accounts/${a}/quota`, { body });
+      expect((await ask({ name: "max_agents", used: 4 })).body).toEqual({ allowed: true });
+      expect(await ask({ name: "max_agents", used: 5 })).toMatchObject({ status: 200, body: { allowed: false, reason: "quota_reached", limit: 5 } });
+      expect((await ask({ name: "max_agents", used: 5, adding: 0 })).body).toEqual({ allowed: true });
+      expect((await ask({ name: "max_agents", used: null })).body).toEqual({ allowed: true });
+      expect((await ask({ name: "max_agents" })).status).toBe(400);
+      expect((await call("POST", `/v1/accounts/${a}/quota`, { key: null, body: { name: "max_agents", used: 1 } })).status).toBe(401);
+    });
+
+    it("judges an account it has not been told about on the fallback plan", async () => {
+      const nobody = fresh("nobody");
+      expect(await call("POST", `/v1/accounts/${nobody}/quota`, { body: { name: "max_agents", used: 5 } })).toMatchObject({ status: 200, body: { allowed: false, limit: 5 } });
+      expect(await call("POST", `/v1/accounts/${nobody}/rate`, { body: { dimension: "runs_per_minute" } })).toMatchObject({ status: 200, body: { allowed: true } });
+    });
   });
 
   describe("the admin routes", () => {

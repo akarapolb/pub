@@ -3,7 +3,7 @@
  * is worked out by replaying them. It shows the conformance suite asks for a contract and not for
  * today's wallet, and keeps that contract tested where there is no database.
  */
-import { DEFAULT_PERSONAL_TIER, isUnlimited, tierBySlug, type TierSlug } from "../index.js";
+import { DEFAULT_PERSONAL_TIER, defaultPlanCatalog, isConcurrentDimension, isUnlimited, judgeQuota, tierBySlug, type TierSlug } from "../index.js";
 import { emitBillingEvent } from "../events.js";
 import type { BillingJobs, BillingPort, ParityResult, UsageRecord, WalletState } from "../port.js";
 import type { KeptEvent } from "./suite.js";
@@ -151,23 +151,29 @@ export function createModel() {
       return { allowed: false, reason: "insufficient_credits", message: `Your ${tier.label} wallet is exhausted.` };
     },
 
-    async acquireRate({ account_id, dimension, weight = 1 }) {
+    async acquireRate({ account_id, dimension, weight = 1, report_only }) {
       const a = need(account_id);
       const tier = tierBySlug(a.plan)!;
       const limit = tier.rate_limits[dimension] ?? -1;
       if (isUnlimited(limit)) return { allowed: true, release: () => {} };
-      const key = `${account_id}|${dimension}`;
+      const key = `${account_id}|${dimension}${report_only ? "|report" : ""}`;
       const now = Date.now();
-      const current = (held.get(key) ?? []).filter((h) => dimension === "concurrent_runs" || h.at > now - 60_000);
+      const current = (held.get(key) ?? []).filter((h) => isConcurrentDimension(dimension) || h.at > now - 60_000);
       const load = current.reduce((total, h) => total + h.weight, 0);
       held.set(key, current);
       if (load + weight > limit) {
-        void emitBillingEvent({ type: "rate.limited", account_id, dimension, plan_label: tier.label, limit, load, weight });
+        if (!report_only) void emitBillingEvent({ type: "rate.limited", account_id, dimension, plan_label: tier.label, limit, load, weight });
         return { allowed: false, reason: "rate_limited", message: `Rate limit hit on ${dimension}.` };
       }
       const slot = { at: now, weight };
       current.push(slot);
-      return { allowed: true, release: () => void (dimension === "concurrent_runs" && held.set(key, (held.get(key) ?? []).filter((h) => h !== slot))) };
+      return { allowed: true, release: () => void (isConcurrentDimension(dimension) && held.set(key, (held.get(key) ?? []).filter((h) => h !== slot))) };
+    },
+
+    async quota({ account_id, name, used, adding }) {
+      const { result, event } = judgeQuota(defaultPlanCatalog, tierBySlug(need(account_id).plan)!, account_id, { name, used, adding });
+      if (event) void emitBillingEvent(event);
+      return result;
     },
 
     price() {

@@ -115,11 +115,12 @@ built-in catalog uses. See [docs/configuration.md](docs/configuration.md).
 Read this before depending on it.
 
 - **No payments.** It is told about payments; it does not take them.
-- **Limits on calls are counted in the memory of the server that answers.** Several servers each count their own, so an
-  account can get up to that many times its limit. One server, or a load balancer that sends an account to the same server,
-  gives exact limits. The ledger itself is shared and exact however many servers there are.
-- **A plan's `hard_caps` are carried, not enforced.** The service cannot count your projects or seats. It hands you the
-  numbers and you compare.
+- **The server counts limits on calls in its own memory.** Several servers each count their own, so an account can get up
+  to that many times its limit. One server, or a load balancer that sends an account to the same server, gives exact limits.
+  The library can [share the counts through Redis](docs/integration.md#in-your-own-process); the server cannot yet. The
+  ledger itself is shared and exact however many servers there are.
+- **It cannot count your projects or seats.** You send it the count and it answers against the plan's `hard_caps`
+  ([caps](docs/concepts.md#caps-on-what-an-account-has)). Stopping the creation is your app's part.
 - **One price book and one margin for the whole deployment**, not one for each product.
 - **Events** (a balance ran out, an account was overdrawn, a limit was hit) are written to the log as JSON lines. There are
   no outgoing webhooks yet.

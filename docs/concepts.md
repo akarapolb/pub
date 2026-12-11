@@ -130,7 +130,24 @@ A plan sets limits by name (`rate_limits`). A limit is checked with `POST /v1/ac
 - Any other name counts **calls in a rolling minute**, weighted: `weight` says how much of the limit a call uses, so one
   limit can count calls, or tokens, or dollars.
 - A name the plan does not mention is not limited. `-1` means no limit.
-- The counts are kept in the memory of the server that answers (see [what it does not do yet](../README.md#what-it-does-not-do-yet)).
+- `report_only: true` counts apart from the calls that are limited and raises no event, to see who a limit would refuse before
+  you apply it.
+- The server keeps the counts in its own memory (see [what it does not do yet](../README.md#what-it-does-not-do-yet)). The
+  library, in your own process, can [share them through Redis](integration.md#in-your-own-process).
+
+## Caps on what an account has
+
+A plan's `hard_caps` are about things only your app can count: projects, seats, agents. Ask `POST /v1/accounts/{id}/quota`
+before you create one, saying how many there are.
+
+- It is refused when `used + adding` is more than the plan's number (`adding` is 1 unless you say), so an account at its cap
+  cannot add one more. The answer has `reason: "quota_reached"`, the number, and a message naming the next plan that allows more.
+- `adding: 0` asks only whether the account is already over, as it can be after moving to a smaller plan.
+- It also judges one of the `rate_limits` against what you measured yourself, such as the tokens of the last minute
+  (`reason: "rate_limited"`).
+- A name the plan does not list, or lists as `-1`, is not limited.
+- Nothing is counted or held, so two things checked at the same moment can both pass. If a cap must be exact, check and create
+  under one lock.
 
 ## Events
 
@@ -143,6 +160,7 @@ own process):
 | `balance.overdrawn` | A charge took an account into debt |
 | `balance.drifted` | The reconcile job found books that disagree. This should never happen |
 | `rate.limited` | A call was refused by a plan's limit |
+| `quota.reached` | A plan's cap refused one more |
 
 ## Soft limits
 

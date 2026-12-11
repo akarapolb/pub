@@ -33,12 +33,33 @@ export interface RateInput {
   account_id: string;
   dimension: RateDimension;
   weight?: number;
+  /** Counted apart from the uses that refuse, with no event: for reporting what a limit would do before it is applied. */
+  report_only?: boolean;
 }
 
-/** `release` frees a concurrent_runs slot; it does nothing for the rolling-window dimensions. */
+/** `release` frees a `concurrent_*` slot, once however often it is called; it does nothing for the rolling-window dimensions. */
 export type RateResult =
   | { allowed: true; release: () => void }
   | { allowed: false; reason: "rate_limited"; message: string };
+
+/**
+ * One of the plan's numbers, asked about something the caller measured. `name` is the catalog's own: a cap on what the
+ * account has (max_agents) or a ceiling per minute (tokens_per_minute). A name the plan does not list, or lists as -1,
+ * is not limited.
+ */
+export interface QuotaInput {
+  account_id: string;
+  name: string;
+  /** What the caller measured: how many the account has now, or how much it used in the last minute. */
+  used: number;
+  /** What the caller is about to add. 0 asks only whether the account is already over. Defaults to 1. */
+  adding?: number;
+}
+
+/** A cap that is reached is `quota_reached`; a ceiling per minute that is passed is `rate_limited`. `limit` is the plan's number. */
+export type QuotaResult =
+  | { allowed: true }
+  | { allowed: false; reason: "quota_reached" | "rate_limited"; message: string; limit: number };
 
 /**
  * What the meter worked out for a charge, so billing that keeps usage events can record what it cost the vendor, what it
@@ -134,6 +155,8 @@ export interface BillingPort {
   /** Pre-flight: may this account spend about `estimate_credits` now? */
   authorize(input: AuthorizeInput): Promise<AuthorizeResult>;
   acquireRate(input: RateInput): Promise<RateResult>;
+  /** The plan's cap or ceiling for `name`, judged against what the caller measured. The caller counts; billing knows the plan. */
+  quota(input: QuotaInput): Promise<QuotaResult>;
   /** Local pricing with no round trip, so estimates stay cheap. */
   price(input: MeterInput): MeterResult;
   /** Never rejects: a billing failure must not fail work that already happened. */

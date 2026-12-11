@@ -13,7 +13,9 @@ import {
 } from "./ledger/ledger.js";
 import { parity as parityOf, periodStart as periodStartOf, renew, setPlan, walletView } from "./ledger/plans.js";
 import { InvalidUsageEvent } from "./ledger/usage-event.js";
-import { isConcurrentDimension, type BillingJobs, type BillingPort, type ParityResult, type RateDimension, type RateResult, type WalletState } from "./port.js";
+import { isConcurrentDimension, type BillingJobs, type BillingPort, type ParityResult, type WalletState } from "./port.js";
+import { judgeQuota } from "./quota.js";
+import { memoryRateStore, type RateStore } from "./rate-store.js";
 import { usageEventOf } from "./usage-event-of.js";
 
 export interface LedgerBillingOptions {
@@ -32,9 +34,9 @@ export interface LedgerBillingOptions {
   emit?: (event: BillingEvent) => void | Promise<void>;
   /** A charge the ledger could not take is thrown, not logged and dropped, for a caller that has to know it failed: the shadow. */
   reportFailures?: boolean;
+  /** Where limits on calls are counted. This process's memory unless given one that is shared (see rate-store.ts). */
+  rates?: RateStore;
 }
-
-const WINDOW_MS = 60_000;
 
 const unlimited = (tier: PricingTier) => isUnlimited(tier.monthly_grant_credits);
 /** The ledger holds credits a cycle; a plan with no credit limit grants none and is never refused. */
@@ -62,46 +64,6 @@ class Remembered<V> {
   }
 }
 
-interface Slot {
-  at: number;
-  weight: number;
-}
-
-/** Per-process buckets, as today's limiter keeps them: a rolling minute, or a count of runs in flight. */
-class RateBuckets {
-  private readonly held = new Map<string, Slot[]>();
-
-  constructor(private readonly emit: (event: BillingEvent) => void | Promise<void>) {}
-
-  acquire(account_id: string, dimension: RateDimension, weight: number, tier: PricingTier): RateResult {
-    const limit = tier.rate_limits[dimension] ?? -1;
-    if (isUnlimited(limit)) return { allowed: true, release: () => {} };
-    const key = `${account_id}|${dimension}`;
-    const now = Date.now();
-    const live = (this.held.get(key) ?? []).filter((s) => isConcurrentDimension(dimension) || s.at > now - WINDOW_MS);
-    const load = live.reduce((total, s) => total + s.weight, 0);
-    if (load + weight > limit) {
-      this.held.set(key, live);
-      void this.emit({ type: "rate.limited", account_id, dimension, plan_label: tier.label, limit, load, weight });
-      return {
-        allowed: false,
-        reason: "rate_limited",
-        message: `Rate limit hit on ${dimension} (${tier.label} plan: ${limit.toLocaleString()}/min). Wait a moment or upgrade your plan.`,
-      };
-    }
-    const slot = { at: now, weight };
-    live.push(slot);
-    this.held.set(key, live);
-    return {
-      allowed: true,
-      // A slot is removed by identity, so releasing it twice frees it once.
-      release: () => {
-        if (isConcurrentDimension(dimension)) this.held.set(key, (this.held.get(key) ?? []).filter((s) => s !== slot));
-      },
-    };
-  }
-}
-
 function toParity(p: Awaited<ReturnType<typeof parityOf>>): ParityResult {
   return {
     column_balance: p.stored,
@@ -124,7 +86,7 @@ export function createLedgerBilling(opts: LedgerBillingOptions): { port: Billing
   const ids = new Remembered<string>();
   const started = new Remembered<true>();
   const emit = opts.emit ?? emitBillingEvent;
-  const buckets = new RateBuckets(emit);
+  const rates = opts.rates ?? memoryRateStore();
 
   /** The ledger's id for the host's account; an account billing has not been told about is an error. */
   async function resolve(account_id: string): Promise<string> {
@@ -192,8 +154,26 @@ export function createLedgerBilling(opts: LedgerBillingOptions): { port: Billing
       });
     },
 
-    async acquireRate({ account_id, dimension, weight }) {
-      return buckets.acquire(account_id, dimension, weight ?? 1, await tierFor(account_id));
+    async acquireRate({ account_id, dimension, weight = 1, report_only }) {
+      const tier = await tierFor(account_id);
+      const limit = tier.rate_limits[dimension] ?? -1;
+      if (isUnlimited(limit)) return { allowed: true, release: () => {} };
+      // A report counts apart, so what it takes is never held against the uses that are really limited.
+      const key = `rate:${product}:${account_id}:${dimension}${report_only ? ":report" : ""}`;
+      const taken = await rates.take({ key, kind: isConcurrentDimension(dimension) ? "slot" : "window", limit, weight });
+      if (taken.allowed) return { allowed: true, release: taken.release };
+      if (!report_only) void emit({ type: "rate.limited", account_id, dimension, plan_label: tier.label, limit, load: taken.load, weight });
+      return {
+        allowed: false,
+        reason: "rate_limited",
+        message: `Rate limit hit on ${dimension} (${tier.label} plan: ${limit.toLocaleString()}/min). Wait a moment or upgrade your plan.`,
+      };
+    },
+
+    async quota({ account_id, name, used, adding }) {
+      const { result, event } = judgeQuota(plans, await tierFor(account_id), account_id, { name, used, adding });
+      if (event) void emit(event);
+      return result;
     },
 
     price(input) {
